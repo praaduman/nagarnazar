@@ -1,6 +1,7 @@
 import type { Status } from "./types";
 
-export function timeAgo(ts: number): string {
+export function timeAgo(input: string | number | Date): string {
+  const ts = new Date(input).getTime();
   const m = Math.round((Date.now() - ts) / 60000);
   if (m < 1) return "just now";
   if (m < 60) return `${m} min ago`;

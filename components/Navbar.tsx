@@ -6,7 +6,7 @@ import { useAuth } from "./AuthProvider";
 const LINKS = [
   { href: "/map", label: "Road Health Map" },
   { href: "/report", label: "Report an Issue" },
-  { href: "/saferoute", label: "SafeRoute" },
+  // { href: "/saferoute", label: "SafeRoute" },
 ];
 
 export default function Navbar() {
