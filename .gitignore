@@ -24,7 +24,6 @@ __pycache__/
 *.py[cod]
 venv/
 .venv/
-env/
 
 # AI model weights
 *.pt
