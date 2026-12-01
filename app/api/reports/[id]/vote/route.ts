@@ -1,14 +1,35 @@
-import { z } from "zod";
-import { handle, json, readJson } from "@/lib/http";
-import { castVote } from "@/lib/store";
-import { requireUser } from "@/lib/auth";
+import { NextResponse } from "next/server";
+import { createSupabaseServerClient } from "@/lib/supabase-server";
+import { getCurrentUser } from "@/lib/server-auth";
 
-type Ctx = { params: Promise<{ id: string }> };
-const schema = z.object({ vote: z.enum(["exists", "fixed"]) });
+export async function POST(
+  request: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const user = await getCurrentUser();
 
-export const POST = handle(async (req: Request, { params }: Ctx) => {
-  const user = await requireUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const { id } = await params;
-  const { vote } = schema.parse(await readJson(req));
-  return json({ report: castVote(user, id, vote) });
-});
+  const body = await request.json();
+  const vote = body.vote;
+
+  if (vote !== "exists" && vote !== "fixed") {
+    return NextResponse.json({ error: "Invalid vote" }, { status: 400 });
+  }
+
+  const supabase = await createSupabaseServerClient();
+
+  const { data, error } = await supabase.rpc("cast_report_vote", {
+  p_report_id: id,
+  p_vote: vote,
+  });
+
+  if (error) {
+    return NextResponse.json({ error: error.message }, { status: 400 });
+  }
+
+  return NextResponse.json({ success: true, voteResult: data?.[0] ?? null });
+}

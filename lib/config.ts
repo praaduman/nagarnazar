@@ -19,5 +19,5 @@ export const PROJECT = {
   name: "NagarNazar",
   tagline: "Community-Powered Road Intelligence & Campus Issue Reporting Platform",
   team: ["Praduman Singh", "Dhiraj Mahajan", "Praglbh Singh", "Shobhit Kumar"],
-  guide: "Dr. B.K.C. Ganesh",
+  guide: "Dr Sharan Inamadar",
 };
