@@ -17,9 +17,6 @@ Supabase is used for authentication and selected database operations. Several ol
 | PATCH | `/api/reports/[id]` | Update report status through an admin RPC |
 | GET | `/api/reports/[id]/photo` | Retrieve a photo from the in-memory store |
 | POST | `/api/reports/[id]/vote` | Cast a vote through the in-memory store |
-| GET | `/api/roads` | Retrieve road data from the in-memory store |
-| GET | `/api/saferoute` | Calculate fastest and safer routes |
-| GET | `/api/stats` | Retrieve dashboard statistics |
 
 ## 3. Authentication
 

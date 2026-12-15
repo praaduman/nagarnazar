@@ -36,10 +36,22 @@ export const POST = handle(async (req: Request) => {
   if (!user) {
     return json({ error: "Please log in first." }, 401);
   }
+const inputSchema = createReportSchema.extend({
+  imageEmbedding: z.array(z.number().finite()).length(512).nullable().optional(),
+});
 
-  const input = createReportSchema.parse(await readJson(req));
+const input = inputSchema.parse(await readJson(req));
 
-  const report = await submitReport(user.id, input);
-
-  return json({ report }, 201);
+const report = await submitReport(
+  user.id,
+  input,
+  input.imageEmbedding
+);
+  return json(
+  {
+    report: report.report,
+    potentialDuplicates: report.potentialDuplicates,
+  },
+  201
+);
 });

@@ -1,7 +1,7 @@
 import PageHead from "@/components/PageHead";
 import ReportsTable from "@/components/ReportsTable";
 import { requireRole } from "@/lib/server-auth";
-import { fetchReports } from "@/lib/server/services/report-service";
+import { fetchAllReportsForAdmin } from "@/lib/server/services/report-service";
 import { CATEGORIES } from "@/lib/categories";
 
 export const dynamic = "force-dynamic";
@@ -9,7 +9,7 @@ export const metadata = { title: "Dashboard | NagarNazar" };
 
 export default async function Dashboard() {
   const user = await requireRole("admin");
-  const reports = await fetchReports();
+  const reports = await fetchAllReportsForAdmin();
 
   const open = reports.filter((r) => r.status === "open").length;
   const inProgress = reports.filter((r) => r.status === "in_progress").length;

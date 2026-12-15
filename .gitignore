@@ -36,3 +36,42 @@ venv/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Python environments
+venv/
+.venv/
+env/
+
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Python tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Python package/build artifacts
+*.egg-info/
+.eggs/
+wheels/
+pip-wheel-metadata/
+
+# AI / ML caches and downloaded artifacts
+.cache/
+**/.cache/
+huggingface/
+**/huggingface/
+ultralytics/
+**/ultralytics/
+wandb/
+mlruns/
+
+# Model weights and exports
+*.pt
+*.pth
+*.onnx
+*.safetensors

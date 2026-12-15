@@ -2,10 +2,36 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
+
 import { api } from "@/lib/client";
 import { CATEGORIES } from "@/lib/categories";
 import { timeAgo } from "@/lib/format";
-import type { DatabaseReport, ReportStatus } from "@/lib/types/report";
+
+import type {
+  DatabaseReport,
+  ReportStatus,
+} from "@/lib/types/report";
+
+const CampusMap = dynamic(
+  () => import("@/components/CampusMap"),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        style={{
+          height: 420,
+          display: "grid",
+          placeItems: "center",
+          background: "var(--surface, #f5f5f5)",
+          borderRadius: 12,
+        }}
+      >
+        Loading map...
+      </div>
+    ),
+  }
+);
 
 const STATUS_LABEL: Record<ReportStatus, string> = {
   open: "Open",
@@ -14,6 +40,11 @@ const STATUS_LABEL: Record<ReportStatus, string> = {
 };
 
 type Filter = "active" | "all" | "resolved";
+
+type AdminReport = DatabaseReport & {
+  duplicate_of?: string | null;
+  duplicate_merged_at?: string | null;
+};
 
 function formatPercent(value: number) {
   return `${(value * 100).toFixed(2)}%`;
@@ -24,28 +55,39 @@ export default function ReportsTable({
 }: {
   initial: DatabaseReport[];
 }) {
-  const [rows, setRows] = useState<DatabaseReport[]>(
+  const [rows, setRows] = useState<AdminReport[]>(
     () => initial.filter((r): r is DatabaseReport => Boolean(r?.id))
   );
 
   const [filter, setFilter] = useState<Filter>("active");
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+
   const [pinned, setPinned] = useState<Set<string>>(new Set());
+
+  const [selectedPrimary, setSelectedPrimary] = useState<
+    Record<string, string>
+  >({});
+
+  const [mapReportId, setMapReportId] = useState<string | null>(null);
 
   function changeFilter(f: Filter) {
     setFilter(f);
     setPinned(new Set());
   }
 
-  const isResolved = (r: DatabaseReport) => r.status === "resolved";
+  const isResolved = (r: AdminReport) => r.status === "resolved";
+  const isMerged = (r: AdminReport) => Boolean(r.duplicate_of);
 
   const shown = rows
-    .filter((r): r is DatabaseReport => Boolean(r?.id))
+    .filter((r) => Boolean(r?.id))
     .filter((r) => {
       if (pinned.has(r.id)) return true;
       if (filter === "all") return true;
-      return filter === "resolved" ? isResolved(r) : !isResolved(r);
+
+      return filter === "resolved"
+        ? isResolved(r)
+        : !isResolved(r);
     })
     .sort(
       (a, b) =>
@@ -54,6 +96,9 @@ export default function ReportsTable({
         new Date(b.created_at).getTime() -
           new Date(a.created_at).getTime()
     );
+
+  const selectedReport =
+    rows.find((r) => r.id === mapReportId) ?? null;
 
   async function setStatus(id: string, status: ReportStatus) {
     setError(null);
@@ -68,20 +113,246 @@ export default function ReportsTable({
         }
       );
 
-      if (!data.report) throw new Error("Unexpected response from server.");
+      if (!data.report) {
+        throw new Error("Unexpected response from server.");
+      }
 
-      const updated = data.report;
-      setRows((rs) => rs.map((r) => (r.id === id ? updated : r)));
-      setPinned((p) => new Set(p).add(id));
+      setRows((current) =>
+        current.map((r) =>
+          r.id === id
+            ? { ...r, ...data.report }
+            : r
+        )
+      );
+
+      setPinned((current) => new Set(current).add(id));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not update the status.");
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Could not update the status."
+      );
     } finally {
       setSavingId(null);
     }
   }
 
+  async function mergeReport(duplicateId: string) {
+    const primaryId = selectedPrimary[duplicateId];
+
+    if (!primaryId) {
+      setError("Select a primary report first.");
+      return;
+    }
+
+    if (duplicateId === primaryId) {
+      setError("A report cannot be merged into itself.");
+      return;
+    }
+
+    setError(null);
+    setSavingId(duplicateId);
+
+    try {
+      await api(`/api/reports/${duplicateId}/merge`, {
+        method: "POST",
+        body: JSON.stringify({ primaryId }),
+      });
+
+      setRows((current) =>
+        current.map((r) =>
+          r.id === duplicateId
+            ? {
+                ...r,
+                duplicate_of: primaryId,
+                duplicate_merged_at: new Date().toISOString(),
+              }
+            : r
+        )
+      );
+
+      setSelectedPrimary((current) => {
+        const next = { ...current };
+        delete next[duplicateId];
+        return next;
+      });
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Could not merge the reports."
+      );
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  async function unmergeReport(duplicateId: string) {
+    setError(null);
+    setSavingId(duplicateId);
+
+    try {
+      await api(`/api/reports/${duplicateId}/unmerge`, {
+        method: "POST",
+      });
+
+      setRows((current) =>
+        current.map((r) =>
+          r.id === duplicateId
+            ? {
+                ...r,
+                duplicate_of: null,
+                duplicate_merged_at: null,
+              }
+            : r
+        )
+      );
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Could not undo the merge."
+      );
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  function getPrimaryName(primaryId: string) {
+    const primary = rows.find((r) => r.id === primaryId);
+
+    if (!primary) {
+      return `Report ${primaryId.slice(0, 8)}`;
+    }
+
+    return `${CATEGORIES[primary.category]?.short ?? primary.category} · ${primary.id.slice(0, 8)}`;
+  }
+
   return (
     <div>
+      {/* Map panel */}
+      {selectedReport && (
+        <section
+          style={{
+            marginBottom: 28,
+            padding: 16,
+            border: "1px solid var(--border, #444)",
+            borderRadius: 12,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 12,
+              flexWrap: "wrap",
+              marginBottom: 14,
+            }}
+          >
+            <div>
+              <h3 style={{ margin: 0 }}>
+                Report location
+              </h3>
+              <small className="muted">
+                The selected report is highlighted in blue.
+              </small>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-ghost small"
+              onClick={() => setMapReportId(null)}
+            >
+              Close map
+            </button>
+          </div>
+
+          <CampusMap
+            reports={rows}
+            selectedId={mapReportId}
+            onSelect={setMapReportId}
+            height={420}
+          />
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+              gap: 16,
+              marginTop: 16,
+            }}
+          >
+            <div>
+              <small className="muted">Selected report</small>
+
+              <h3 style={{ margin: "5px 0" }}>
+                {CATEGORIES[selectedReport.category]?.label ??
+                  selectedReport.category}
+              </h3>
+
+              <small className="muted">
+                ID: {selectedReport.id}
+              </small>
+
+              <p style={{ margin: "10px 0" }}>
+                {selectedReport.description || "No description provided."}
+              </p>
+
+              <div style={{ marginBottom: 6 }}>
+                <small className="muted">Status: </small>
+                <strong>
+                  {STATUS_LABEL[selectedReport.status]}
+                </strong>
+              </div>
+
+              <div style={{ marginBottom: 6 }}>
+                <small className="muted">Impact: </small>
+                <strong>{selectedReport.impact}</strong>
+              </div>
+
+              <div>
+                <small className="muted">Coordinates: </small>
+                <strong>
+                  {selectedReport.lat.toFixed(6)},{" "}
+                  {selectedReport.lng.toFixed(6)}
+                </strong>
+              </div>
+
+              {selectedReport.duplicate_of && (
+                <p style={{ marginTop: 10 }}>
+                  <small className="muted">
+                    This report is merged into{" "}
+                    {getPrimaryName(selectedReport.duplicate_of)}
+                  </small>
+                </p>
+              )}
+            </div>
+
+            {selectedReport.photo_url && (
+              <div>
+                <small className="muted">Submitted photo</small>
+
+                <img
+                  src={selectedReport.photo_url}
+                  alt="Selected report"
+                  style={{
+                    display: "block",
+                    width: "100%",
+                    maxHeight: 260,
+                    objectFit: "contain",
+                    marginTop: 8,
+                    borderRadius: 8,
+                    background: "var(--surface, #f5f5f5)",
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Table filters */}
       <div className="table-head">
         <div className="toggle-group">
           {(["active", "resolved", "all"] as const).map((f) => (
@@ -117,120 +388,258 @@ export default function ReportsTable({
               <th>Impact</th>
               <th>Date</th>
               <th>Status</th>
+              <th>Location</th>
+              <th>Duplicate management</th>
             </tr>
           </thead>
 
           <tbody>
-            {shown.map((r) => (
-              <tr key={r.id}>
-                <td>
-                  <span className="rd-name">
-                    {CATEGORIES[r.category]?.short ?? r.category}
-                  </span>
-                </td>
+            {shown.map((r) => {
+              const merged = isMerged(r);
 
-                <td>
-                  <small>{r.description || "No description"}</small>
+              const possiblePrimaries = rows.filter(
+                (candidate) =>
+                  candidate.id !== r.id &&
+                  candidate.category === r.category &&
+                  !candidate.duplicate_of
+              );
 
-                  {r.ai_analysis && (
-                    <div
-                      style={{
-                        marginTop: "10px",
-                        padding: "10px",
-                        border: "1px solid var(--border, #444)",
-                        borderRadius: "8px",
-                      }}
-                    >
+              return (
+                <tr key={r.id}>
+                  <td>
+                    <span className="rd-name">
+                      {CATEGORIES[r.category]?.short ?? r.category}
+                    </span>
+
+                    {merged && (
+                      <div style={{ marginTop: "6px" }}>
+                        <small className="muted">
+                          Merged report
+                        </small>
+                      </div>
+                    )}
+                  </td>
+
+                  <td>
+                    <small>
+                      {r.description || "No description"}
+                    </small>
+
+                    {r.ai_analysis && (
                       <div
                         style={{
-                          fontSize: "11px",
-                          fontWeight: 700,
-                          marginBottom: "6px",
+                          marginTop: "10px",
+                          padding: "10px",
+                          border: "1px solid var(--border, #444)",
+                          borderRadius: "8px",
                         }}
                       >
-                        AI ROAD ASSESSMENT
-                      </div>
-
-                      <div style={{ marginBottom: "6px" }}>
-                        <span className="muted">Model severity: </span>
-                        <strong>{r.ai_analysis.severity}</strong>
-                      </div>
-
-                      <div style={{ marginBottom: "6px" }}>
-                        <span className="muted">Detected: </span>
-                        {r.ai_analysis.detections.length > 0
-                          ? [
-                              ...new Set(
-                                r.ai_analysis.detections.map((d) => d.class)
-                              ),
-                            ].join(", ")
-                          : "No road damage detected"}
-                      </div>
-
-                      {r.ai_analysis.detections.length > 0 && (
-                        <div style={{ marginBottom: "6px" }}>
-                          <span className="muted">Detections: </span>
-                          {r.ai_analysis.detections.length}
+                        <div
+                          style={{
+                            fontSize: "11px",
+                            fontWeight: 700,
+                            marginBottom: "6px",
+                          }}
+                        >
+                          AI ROAD ASSESSMENT
                         </div>
-                      )}
 
+                        <div style={{ marginBottom: "6px" }}>
+                          <span className="muted">
+                            Model severity:{" "}
+                          </span>
+                          <strong>{r.ai_analysis.severity}</strong>
+                        </div>
+
+                        <div style={{ marginBottom: "6px" }}>
+                          <span className="muted">
+                            Detected:{" "}
+                          </span>
+
+                          {r.ai_analysis.detections.length > 0
+                            ? [
+                                ...new Set(
+                                  r.ai_analysis.detections.map(
+                                    (d) => d.class
+                                  )
+                                ),
+                              ].join(", ")
+                            : "No road damage detected"}
+                        </div>
+
+                        {r.ai_analysis.detections.length > 0 && (
+                          <div style={{ marginBottom: "6px" }}>
+                            <span className="muted">
+                              Detections:{" "}
+                            </span>
+                            {r.ai_analysis.detections.length}
+                          </div>
+                        )}
+
+                        <div>
+                          <span className="muted">
+                            Detected area:{" "}
+                          </span>
+                          {formatPercent(
+                            r.ai_analysis.total_area_ratio
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {!r.ai_analysis && (
+                      <div
+                        style={{
+                          marginTop: "6px",
+                          fontSize: "11px",
+                          opacity: 0.6,
+                        }}
+                      >
+                        No AI assessment
+                      </div>
+                    )}
+                  </td>
+
+                  <td>
+                    <small className={`impact-${r.impact}`}>
+                      {r.impact}
+                    </small>
+                  </td>
+
+                  <td>
+                    <small suppressHydrationWarning>
+                      {timeAgo(r.created_at)}
+                    </small>
+                  </td>
+
+                  <td>
+                    <select
+                      aria-label={`Status for ${r.id}`}
+                      className={`status-select st-${r.status}`}
+                      value={r.status}
+                      disabled={savingId === r.id}
+                      onChange={(e) =>
+                        setStatus(
+                          r.id,
+                          e.target.value as ReportStatus
+                        )
+                      }
+                    >
+                      {(
+                        Object.keys(STATUS_LABEL) as ReportStatus[]
+                      ).map((s) => (
+                        <option key={s} value={s}>
+                          {STATUS_LABEL[s]}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+
+                  {/* View on map */}
+                  <td>
+                    <button
+                      type="button"
+                      className="btn btn-ghost small"
+                      onClick={() => setMapReportId(r.id)}
+                    >
+                      {mapReportId === r.id
+                        ? "Viewing"
+                        : "View on map"}
+                    </button>
+                  </td>
+
+                  {/* Duplicate management */}
+                  <td>
+                    {merged ? (
                       <div>
-                        <span className="muted">Detected area: </span>
-                        {formatPercent(
-                          r.ai_analysis.total_area_ratio
+                        <small>
+                          Merged into:
+                        </small>
+
+                        <p style={{ margin: "4px 0 10px" }}>
+                          <strong>
+                            {getPrimaryName(r.duplicate_of!)}
+                          </strong>
+                        </p>
+
+                        <button
+                          type="button"
+                          className="btn btn-ghost small"
+                          disabled={savingId === r.id}
+                          onClick={() =>
+                            void unmergeReport(r.id)
+                          }
+                        >
+                          {savingId === r.id
+                            ? "Working..."
+                            : "Undo merge"}
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ minWidth: "190px" }}>
+                        <select
+                          aria-label={`Choose primary report for ${r.id}`}
+                          value={selectedPrimary[r.id] ?? ""}
+                          disabled={
+                            savingId === r.id ||
+                            possiblePrimaries.length === 0
+                          }
+                          onChange={(e) =>
+                            setSelectedPrimary((current) => ({
+                              ...current,
+                              [r.id]: e.target.value,
+                            }))
+                          }
+                        >
+                          <option value="">
+                            Select primary report
+                          </option>
+
+                          {possiblePrimaries.map((candidate) => (
+                            <option
+                              key={candidate.id}
+                              value={candidate.id}
+                            >
+                              {candidate.id.slice(0, 8)} ·{" "}
+                              {candidate.description
+                                ? candidate.description.slice(0, 35)
+                                : "No description"}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          className="btn btn-ghost small"
+                          style={{ marginTop: "8px" }}
+                          disabled={
+                            savingId === r.id ||
+                            !selectedPrimary[r.id]
+                          }
+                          onClick={() =>
+                            void mergeReport(r.id)
+                          }
+                        >
+                          {savingId === r.id
+                            ? "Merging..."
+                            : "Merge into selected"}
+                        </button>
+
+                        {possiblePrimaries.length === 0 && (
+                          <small className="muted">
+                            No eligible primary reports.
+                          </small>
                         )}
                       </div>
-                    </div>
-                  )}
-
-                  {!r.ai_analysis && (
-                    <div
-                      style={{
-                        marginTop: "6px",
-                        fontSize: "11px",
-                        opacity: 0.6,
-                      }}
-                    >
-                      No AI assessment
-                    </div>
-                  )}
-                </td>
-
-                <td>
-                  <small className={`impact-${r.impact}`}>
-                    {r.impact}
-                  </small>
-                </td>
-
-                <td>
-                  <small suppressHydrationWarning>
-                    {timeAgo(r.created_at)}
-                  </small>
-                </td>
-
-                <td>
-                  <select
-                    aria-label={`Status for ${r.id}`}
-                    className={`status-select st-${r.status}`}
-                    value={r.status}
-                    disabled={savingId === r.id}
-                    onChange={(e) =>
-                      setStatus(r.id, e.target.value as ReportStatus)
-                    }
-                  >
-                    {(Object.keys(STATUS_LABEL) as ReportStatus[]).map((s) => (
-                      <option key={s} value={s}>
-                        {STATUS_LABEL[s]}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-              </tr>
-            ))}
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
 
             {!shown.length && (
               <tr>
-                <td colSpan={5} className="empty">
+                <td colSpan={7} className="empty">
                   Nothing here. Reports matching this view will appear here.
                 </td>
               </tr>
