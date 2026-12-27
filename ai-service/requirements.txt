@@ -1,6 +1,6 @@
-fastapi
-uvicorn[standard]
-ultralytics
-python-multipart
-pillow
-transformers>=4.45,<5
+fastapi==0.165.2
+uvicorn[standard]==0.55.0
+ultralytics==8.4.228
+python-multipart==0.0.34
+pillow==13.0.0
+transformers==4.57.6

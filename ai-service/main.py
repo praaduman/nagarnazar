@@ -1,10 +1,13 @@
 
 from pathlib import Path
 from contextlib import asynccontextmanager
+import asyncio
+import hmac
 import io
+import os
 
 import torch
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from PIL import Image, UnidentifiedImageError
 from ultralytics import YOLO
 from transformers import CLIPModel, CLIPProcessor
@@ -16,19 +19,26 @@ MODEL_PATH = BASE_DIR / "best.pt"
 CONF = 0.28
 IMG_SIZE = 640
 MAX_IMAGE_SIZE = 10 * 1024 * 1024
-
 CLIP_MODEL_NAME = "openai/clip-vit-base-patch32"
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
-yolo_model = YOLO(str(MODEL_PATH))
+yolo_model = None
 clip_model = None
 clip_processor = None
+
+# Prevent concurrent inference from multiplying memory usage.
+inference_lock = asyncio.Lock()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global clip_model, clip_processor
+    global yolo_model, clip_model, clip_processor
+
+    if not MODEL_PATH.is_file():
+        raise RuntimeError(f"YOLO model not found: {MODEL_PATH}")
+
+    yolo_model = YOLO(str(MODEL_PATH))
 
     clip_processor = CLIPProcessor.from_pretrained(CLIP_MODEL_NAME)
     clip_model = CLIPModel.from_pretrained(CLIP_MODEL_NAME)
@@ -37,11 +47,36 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    yolo_model = None
+    clip_model = None
+    clip_processor = None
 
-app = FastAPI(lifespan=lifespan)
+
+app = FastAPI(
+    title="NagarNazar AI Service",
+    lifespan=lifespan,
+)
 
 
-def load_image(image_bytes: bytes) -> Image.Image:
+def verify_api_key(x_api_key: str | None):
+    expected = os.getenv("AI_SERVICE_API_KEY")
+
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="AI service authentication is not configured.",
+        )
+
+    if not x_api_key or not hmac.compare_digest(x_api_key, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized.",
+        )
+
+
+async def read_image(file: UploadFile) -> Image.Image:
+    image_bytes = await file.read(MAX_IMAGE_SIZE + 1)
+
     if not image_bytes:
         raise HTTPException(status_code=400, detail="Empty image.")
 
@@ -57,23 +92,33 @@ def load_image(image_bytes: bytes) -> Image.Image:
 @app.get("/")
 def health():
     return {
-        "status": "YOLO and CLIP inference service running",
+        "status": "running",
+        "yolo_ready": yolo_model is not None,
+        "clip_ready": clip_model is not None,
         "device": device,
         "clip_model": CLIP_MODEL_NAME,
     }
 
 
 @app.post("/predict")
-async def predict(file: UploadFile = File(...)):
-    image_bytes = await file.read()
-    image = load_image(image_bytes)
+async def predict(
+    file: UploadFile = File(...),
+    x_api_key: str | None = Header(default=None),
+):
+    verify_api_key(x_api_key)
 
-    results = yolo_model.predict(
-        image,
-        conf=CONF,
-        imgsz=IMG_SIZE,
-        verbose=False,
-    )
+    if yolo_model is None:
+        raise HTTPException(status_code=503, detail="YOLO model is not ready.")
+
+    image = await read_image(file)
+
+    async with inference_lock:
+        results = yolo_model.predict(
+            image,
+            conf=CONF,
+            imgsz=IMG_SIZE,
+            verbose=False,
+        )
 
     res = results[0]
     img_w, img_h = res.orig_shape[1], res.orig_shape[0]
@@ -123,37 +168,34 @@ async def predict(file: UploadFile = File(...)):
 
 
 @app.post("/embed")
-async def embed(file: UploadFile = File(...)):
+async def embed(
+    file: UploadFile = File(...),
+    x_api_key: str | None = Header(default=None),
+):
+    verify_api_key(x_api_key)
+
     if clip_model is None or clip_processor is None:
         raise HTTPException(
             status_code=503,
             detail="Image embedding model is not ready.",
         )
 
-    image_bytes = await file.read()
-    image = load_image(image_bytes)
+    image = await read_image(file)
 
-    inputs = clip_processor(
-        images=image,
-        return_tensors="pt",
-    )
+    async with inference_lock:
+        inputs = clip_processor(images=image, return_tensors="pt")
+        inputs = {
+            key: value.to(device)
+            for key, value in inputs.items()
+        }
 
-    inputs = {
-        key: value.to(device)
-        for key, value in inputs.items()
-    }
+        with torch.inference_mode():
+            features = clip_model.get_image_features(**inputs)
+            features = features / features.norm(
+                p=2, dim=-1, keepdim=True
+            )
 
-    with torch.inference_mode():
-        features = clip_model.get_image_features(**inputs)
-
-        # Normalize embeddings so cosine similarity is a dot product.
-        features = features / features.norm(
-            p=2,
-            dim=-1,
-            keepdim=True,
-        )
-
-    embedding = features[0].cpu().tolist()
+        embedding = features[0].cpu().tolist()
 
     return {
         "model": CLIP_MODEL_NAME,

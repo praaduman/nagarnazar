@@ -1,15 +1,21 @@
 
 const EMBEDDING_DIMENSIONS = 512;
 
+
 export async function generateImageEmbedding(
   image: string | null | undefined
 ): Promise<number[] | null> {
   if (!image) return null;
 
   const serviceUrl = process.env.AI_SERVICE_URL;
+  const apiKey = process.env.AI_SERVICE_API_KEY;
 
   if (!serviceUrl) {
     throw new Error("AI_SERVICE_URL is not configured.");
+  }
+
+  if (!apiKey) {
+    throw new Error("AI_SERVICE_API_KEY is not configured.");
   }
 
   const imageResponse = await fetch(image);
@@ -27,6 +33,9 @@ export async function generateImageEmbedding(
     `${serviceUrl.replace(/\/+$/, "")}/embed`,
     {
       method: "POST",
+      headers: {
+        "x-api-key": apiKey,
+      },
       body: formData,
       cache: "no-store",
     }

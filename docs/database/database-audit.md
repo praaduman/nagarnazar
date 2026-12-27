@@ -1,229 +1,106 @@
-# NagarNazar – Database Audit
+# Supabase Database Audit
 
-## 1. Overview
+## 1. Scope
 
-NagarNazar currently uses Supabase PostgreSQL as its relational database and Supabase Auth for user authentication.
+Based on the Supabase SQL audit output supplied by the user. This is a database snapshot, not a migration. RLS was enabled and not forced on the three audited application tables: `profiles`, `reports`, `report_votes`.
 
-The database audit covers the existing schema, constraints, relationships, Row Level Security policies, permissions, functions, triggers, and indexes.
-
-## 2. Existing Tables
-
-The current public schema contains three application tables.
-
-### 2.1 profiles
-
-Stores application-level information associated with authenticated users.
-
-| Column | Type | Constraint / Default |
-|---|---|---|
-| id | UUID | Primary Key |
-| full_name | TEXT | NOT NULL |
-| role | TEXT | NOT NULL, default `student` |
-| created_at | TIMESTAMPTZ | Default `now()` |
-
-Role constraint:
-
-- `student`
-- `admin`
-
-### 2.2 reports
-
-Stores submitted infrastructure reports.
-
-| Column | Type | Constraint / Default |
-|---|---|---|
-| id | UUID | Primary Key, default `gen_random_uuid()` |
-| user_id | UUID | NOT NULL |
-| category | TEXT | NOT NULL |
-| description | TEXT | NOT NULL, default empty string |
-| lat | DOUBLE PRECISION | NOT NULL |
-| lng | DOUBLE PRECISION | NOT NULL |
-| impact | TEXT | NOT NULL |
-| photo_url | TEXT | Nullable |
-| status | TEXT | NOT NULL, default `open` |
-| created_at | TIMESTAMPTZ | Default `now()` |
-| updated_at | TIMESTAMPTZ | Default `now()` |
-
-Constraints:
-
-- `user_id` references `profiles.id`.
-- `impact` accepts `minor`, `moderate`, or `severe`.
-- `status` accepts `open`, `in_progress`, or `resolved`.
-
-### 2.3 report_votes
-
-Stores user votes on reports.
-
-| Column | Type | Constraint / Default |
-|---|---|---|
-| report_id | UUID | Part of composite primary key |
-| user_id | UUID | Part of composite primary key |
-| vote | TEXT | NOT NULL |
-| created_at | TIMESTAMPTZ | Default `now()` |
-| updated_at | TIMESTAMPTZ | Default `now()` |
-
-Constraints:
-
-- Composite primary key: `(report_id, user_id)`.
-- `report_id` references `reports.id` with `ON DELETE CASCADE`.
-- `user_id` references `profiles.id` with `ON DELETE CASCADE`.
-- `vote` accepts `exists` or `fixed`.
-
-## 3. Table Relationships
+## 2. Relationships
 
 ```text
-          profiles
-             |
-             | 1
-             |
-             | N
-           reports
-             |
-             | 1
-             |
-             | N
-        report_votes
-
-profiles 1 -------- N report_votes
+auth.users -> profiles.id (PK/FK, ON DELETE CASCADE)
+auth.users -> reports.duplicate_merged_by
+profiles -> reports.user_id (FK, ON DELETE CASCADE)
+profiles -> report_votes.user_id (FK, ON DELETE CASCADE)
+reports -> report_votes.report_id (FK, ON DELETE CASCADE)
+reports -> reports.duplicate_of (self-FK, ON DELETE RESTRICT)
 ```
 
-Foreign key relationships:
+## 3. `profiles`
 
-- One profile can create multiple reports.
-- One report can receive votes from multiple users.
-- One profile can vote on multiple reports.
-- A user can have only one vote per report because of the composite primary key.
-
-Deleting a referenced profile or report cascades to the associated records as defined by the foreign keys.
-
-## 4. Missing Database Fields
-
-The current schema does not contain several fields used by the legacy application model.
-
-Examples:
-
-- `road_id`
-- Calculated severity score
-- Detection results
-- Detection confidence
-- Duplicate/merged report reference
-- Dedicated road graph or road geometry data
-
-These are important gaps between the current database schema and the frontend/domain model.
-
-## 5. Row Level Security (RLS)
-
-RLS is enabled with the following policies.
-
-| Table | Policy | Operation | Rule |
+| Column | Type | Null/default | Meaning |
 |---|---|---|---|
-| profiles | Users can view own profile | SELECT | `auth.uid() = id` |
-| profiles | Users can update own profile | UPDATE | `auth.uid() = id` |
-| reports | Anyone can view reports | SELECT | `true` |
-| reports | Authenticated users can create reports | INSERT | `auth.uid() = user_id` |
-| reports | Users can update own reports | UPDATE | `auth.uid() = user_id` |
-| report_votes | Users can view own votes | SELECT | `auth.uid() = user_id` |
+| `id` | uuid | NOT NULL | PK; FK to `auth.users(id)` cascade delete |
+| `full_name` | text | NOT NULL | Display name |
+| `role` | text | NOT NULL, default `student` | Check: `student`, `admin` |
+| `created_at` | timestamptz | default `now()` | Created time |
 
-No DELETE policies were found in the audited policy list.
+RLS policies: authenticated SELECT own profile (`auth.uid() = id`); authenticated UPDATE own profile. Grants: authenticated SELECT; service_role full. The grant output did not show authenticated UPDATE, despite the UPDATE policy. RLS policy does not itself grant SQL privilege.
 
-RLS policies determine which rows can be accessed, but they do not independently grant table privileges.
+## 4. `reports`
 
-## 6. Table Permissions
-
-The audited table grants showed:
-
-- `authenticated` has SELECT permission on `profiles`.
-- `authenticated` has SELECT permission on `report_votes`.
-- `anon` and `authenticated` have SELECT permission on `reports`.
-- No INSERT or UPDATE grants for these roles appeared in the audited grant results.
-
-This is a potential issue for direct report insertion and updates through the Supabase client. The effective permissions should be verified before relying on those operations.
-
-## 7. Database Functions
-
-### 7.1 handle_new_user()
-
-- Trigger function executed after a new Supabase Auth user is created.
-- Inserts a corresponding profile.
-- Reads `full_name` from user metadata.
-- Assigns the role `student` by default.
-- Does not trust user-supplied role metadata.
-
-### 7.2 cast_report_vote()
-
-- Accepts a report ID and vote value.
-- Requires an authenticated user.
-- Validates the vote.
-- Locks the target report.
-- Prevents voting on resolved reports.
-- Inserts or updates the user's vote.
-- Returns confirmation counts and the user's current vote.
-- Uses `SECURITY DEFINER`.
-
-### 7.3 admin_update_report_status()
-
-- Updates a report's status.
-- Requires an authenticated user.
-- Checks that the user has the `admin` role in `profiles`.
-- Validates the new status.
-- Updates `updated_at`.
-- Uses `SECURITY DEFINER`.
-
-### 7.4 rls_auto_enable()
-
-- Event-trigger function.
-- Automatically enables RLS on qualifying newly created public tables.
-- Does not automatically create RLS policies.
-
-## 8. Triggers
-
-The following trigger was confirmed:
-
-| Trigger | Table | Event | Function |
+| Column | Type | Null/default | Meaning |
 |---|---|---|---|
-| on_auth_user_created | auth.users | AFTER INSERT | handle_new_user() |
+| `id` | uuid | NOT NULL, `gen_random_uuid()` | PK |
+| `user_id` | uuid | NOT NULL | FK profiles.id, cascade delete |
+| `category` | text | NOT NULL | `pothole`, `streetlight`, `waste`, `property`, `safety`, `environment` |
+| `description` | text | NOT NULL, default `''` | User notes |
+| `lat` | double precision | NOT NULL | Check -90 to 90 |
+| `lng` | double precision | NOT NULL | Check -180 to 180 |
+| `impact` | text | NOT NULL | `minor`, `moderate`, `severe` |
+| `photo_url` | text | nullable | Source stores photo string here |
+| `status` | text | NOT NULL, default `open` | `open`, `in_progress`, `resolved` |
+| `created_at` | timestamptz | default `now()` | Created time |
+| `updated_at` | timestamptz | default `now()` | Updated time |
+| `ai_analysis` | jsonb | nullable | YOLO result |
+| `duplicate_of` | uuid | nullable | Self-FK, delete restricted |
+| `image_embedding` | vector | nullable | Source expects 512 dimensions |
+| `duplicate_merged_at` | timestamptz | nullable | Merge timestamp |
+| `duplicate_merged_by` | uuid | nullable | FK auth.users |
 
-This ensures that a profile is created when a new authentication account is registered.
+Constraints include primary key, category/impact/status checks, coordinate range checks, no-self-duplicate check and listed foreign keys.
 
-## 9. Indexes
+RLS policies: public SELECT (`true`); authenticated INSERT when `auth.uid() = user_id`; authenticated UPDATE when `auth.uid() = user_id`. Grants: anon SELECT; authenticated SELECT and INSERT; service_role full. Authenticated UPDATE grant was not shown, despite the UPDATE policy.
 
-The audited indexes are:
+Indexes reported: PK `id`; `user_id`; `status`; `category`; `created_at DESC`; `duplicate_of`; partial `(lat,lng)` where `duplicate_of IS NULL`. No `road_id` column was reported.
 
-- `profiles_pkey` on `profiles.id`
-- `reports_pkey` on `reports.id`
-- `report_votes_pkey` on `(report_id, user_id)`
+## 5. `report_votes`
 
-Additional indexes may be needed depending on actual query patterns, especially for report status, category, user, creation date, and vote lookups.
+| Column | Type | Null/default | Meaning |
+|---|---|---|---|
+| `report_id` | uuid | NOT NULL | FK reports.id, cascade delete |
+| `user_id` | uuid | NOT NULL | FK profiles.id, cascade delete |
+| `vote` | text | NOT NULL | Check `exists` or `fixed` |
+| `created_at` | timestamptz | default `now()` | Created time |
+| `updated_at` | timestamptz | default `now()` | Updated time |
 
-## 10. RPC Permissions
+Composite primary key `(report_id,user_id)` enforces one vote row per user/report. RLS: authenticated SELECT own votes. Grants: authenticated SELECT; service_role full. No authenticated direct write grants/policies were reported; writes use RPC.
 
-Both `cast_report_vote()` and `admin_update_report_status()` have EXECUTE permission for authenticated users, as well as the database/service roles shown in the audit.
+## 6. Functions
 
-The functions perform their own authorization checks. In particular, access to the administrative function does not mean every authenticated user can update report status.
+| Function | Purpose |
+|---|---|
+| `admin_merge_reports(p_duplicate_id uuid,p_primary_id uuid)` | Admin-only duplicate merge; rejects self-merge, missing/already merged records and category mismatch; locks rows and records merger metadata |
+| `admin_unmerge_report(p_duplicate_id uuid)` | Admin-only clearing of duplicate metadata |
+| `admin_update_report_status(report_id uuid,new_status text)` | Admin-only validated status update and timestamp |
+| `cast_report_vote(p_report_id uuid,p_vote text)` | Authenticated vote upsert; validates vote, locks report, rejects resolved report, returns counts and caller vote |
+| `get_report_vote_summary(p_report_ids uuid[])` | Returns grouped vote counts and caller's vote |
+| `handle_new_user()` | Creates profile after Auth signup, default role `student` |
+| `rls_auto_enable()` | Event trigger enables RLS on new public tables; does not create policies |
 
-## 11. Database Audit Findings
+All listed business RPCs are SECURITY DEFINER in the supplied output. Admin functions check `profiles.role = 'admin'` internally. `cast_report_vote` checks `auth.uid()` and accepted vote values. `get_report_vote_summary` was reported executable by anon and authenticated; it returns aggregate counts and `my_vote` for the caller.
 
-### Implemented
+## 7. Trigger
 
-- Core profile, report, and vote tables.
-- Primary and foreign key constraints.
-- RLS policies.
-- Signup profile trigger.
-- Database-level vote function.
-- Database-level admin status update function.
+`on_auth_user_created`: `auth.users`, AFTER INSERT, executes `handle_new_user()`. The trigger inserts `profiles(id, full_name, role)`, using metadata `full_name` or fallback `Student`, and fixes role to `student`.
 
-### Potential issues
+## 8. RPC execution permissions
 
-- Report insertion grants need verification.
-- Profile UPDATE policy exists, but the audited authenticated table grants do not show UPDATE permission.
-- No road association in the reports table.
-- No persistent road geometry or graph tables.
-- No database fields for AI detection results.
-- Limited indexes for expected report queries.
-- Report creation API and database permissions may not currently align.
+The supplied output showed authenticated execute and anon execute false for admin merge, unmerge, status update and vote RPCs. `get_report_vote_summary` showed anon and authenticated execute. The audit output also included privilege fields for trigger/event-trigger pseudo-functions; those should not be treated as ordinary user-callable RPC permissions.
 
-## 12. Conclusion
+## 9. Storage
 
-The database provides a basic foundation for authentication, reports, and voting. However, it does not yet represent the full domain model used by the application.
+Bucket `report-images`:
 
-The schema will need to evolve to support persistent road intelligence, report verification, image processing, and reliable route calculations.
+| Setting | Value |
+|---|---|
+| Public | true |
+| Max file size | 1,048,576 bytes (1 MiB) |
+| MIME types | `image/jpeg`, `image/png`, `image/webp` |
+
+Policies: public SELECT for this bucket; authenticated INSERT when bucket matches and first folder segment equals `auth.uid()`. No UPDATE or DELETE policy was returned. Grants output showed broad table verbs for anon/authenticated, but RLS still constrains row operations. Public bucket read means objects are publicly readable by URL.
+
+The report form does not currently upload to this bucket; repository writes its photo string directly into `photo_url`.
+
+## 10. Schema permissions and conclusions
+
+The audit reported `public` schema USAGE true and CREATE false for anon, authenticated and service_role. Persistent schema supports profiles, reports, votes, AI JSON, vector embeddings and duplicate relationships. It has no road table or report-to-road foreign key. Authenticated UPDATE policies on profiles/reports do not match the authenticated UPDATE grants shown in the supplied output. Re-query before any migration or permission change.
