@@ -1,4 +1,6 @@
-const AI_SERVICE_URL = "http://127.0.0.1:8000";
+
+const AI_SERVICE_URL = process.env.AI_SERVICE_URL;
+const AI_SERVICE_API_KEY = process.env.AI_SERVICE_API_KEY;
 
 export type AIDetection = {
   class: string;
@@ -18,13 +20,28 @@ export type AIResult = {
 export async function analyzeRoadImage(
   image: File | Blob
 ): Promise<AIResult> {
-  const formData = new FormData();
-  formData.append("file", image);
+  if (!AI_SERVICE_URL) {
+    throw new Error("AI_SERVICE_URL is not configured.");
+  }
 
-  const response = await fetch(`${AI_SERVICE_URL}/predict`, {
-    method: "POST",
-    body: formData,
-  });
+  if (!AI_SERVICE_API_KEY) {
+    throw new Error("AI_SERVICE_API_KEY is not configured.");
+  }
+
+  const formData = new FormData();
+  formData.append("file", image, "report-image.jpg");
+
+  const response = await fetch(
+    `${AI_SERVICE_URL.replace(/\/+$/, "")}/predict`,
+    {
+      method: "POST",
+      headers: {
+        "x-api-key": AI_SERVICE_API_KEY,
+      },
+      body: formData,
+      cache: "no-store",
+    }
+  );
 
   if (!response.ok) {
     throw new Error(`AI service failed: ${response.status}`);

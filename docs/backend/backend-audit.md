@@ -1,201 +1,86 @@
-# NagarNazar – Backend Audit
+# Backend and API Audit
 
-## 1. Overview
+## 1. Structure
 
-The current backend is implemented using Next.js API Routes and server-side helper modules.
+The backend uses Next.js App Router handlers. The report collection route uses `app/api/reports/route.ts` → `lib/server/services/report-service.ts` → `lib/server/repositories/report-repository.ts`, with Zod schemas in `lib/server/validators/report-validator.ts`. Other routes still call Supabase directly, so layering is partial rather than universal.
 
-Supabase is used for authentication and selected database operations. Several older application features still depend on a custom in-memory store.
+## 2. API inventory
 
-## 2. API Route Inventory
+| Method | Endpoint | Auth in route | Responsibility |
+|---|---|---|---|
+| GET | `/api/reports` | No explicit login | List non-merged reports; status/category filters; vote summaries |
+| POST | `/api/reports` | Required | Validate and create report |
+| GET | `/api/reports/[id]` | No explicit login | Read one report |
+| PATCH | `/api/reports/[id]` | Required, admin | Update status through RPC |
+| POST | `/api/reports/[id]/vote` | Required | Vote through RPC |
+| POST | `/api/reports/[id]/merge` | Admin route check + DB RPC | Merge duplicate report |
+| POST | `/api/reports/[id]/unmerge` | Admin route check + DB RPC | Undo duplicate relationship |
+| POST | `/api/reports/duplicates` | Required | Find and score nearby possible duplicates |
+| POST | `/api/ai/analyze` | No explicit user check | Proxy image to FastAPI YOLO endpoint |
+| POST | `/api/auth/signup` | Public signup | Validate college email/password and call Supabase Auth |
+| POST | `/api/safe` | No explicit user check | Calculate and score routes |
 
-| Method | Endpoint | Current Responsibility |
-|---|---|---|
-| POST | `/api/auth/signup` | Register a user through Supabase Auth |
-| GET | `/api/reports` | Retrieve reports from Supabase |
-| POST | `/api/reports` | Create a report in Supabase |
-| GET | `/api/reports/[id]` | Retrieve an individual report |
-| PATCH | `/api/reports/[id]` | Update report status through an admin RPC |
-| GET | `/api/reports/[id]/photo` | Retrieve a photo from the in-memory store |
-| POST | `/api/reports/[id]/vote` | Cast a vote through the in-memory store |
-| GET | `/api/roads` | Retrieve road data from the in-memory store |
-| GET | `/api/saferoute` | Calculate fastest and safer routes |
-| GET | `/api/stats` | Retrieve dashboard statistics |
+## 3. Collection endpoints
 
-## 3. Authentication
+### GET `/api/reports`
 
-### Registration
+Zod parses `status`, `category` and `roadId`. Only `status` and `category` are passed to `fetchReports`; `roadId` is currently ignored. The repository filters `duplicate_of IS NULL`, orders newest first and attaches `confirmations`, `fixed_votes` and `my_vote` using `get_report_vote_summary`.
 
-`POST /api/auth/signup`
+### POST `/api/reports`
 
-- Validates the user's registration details.
-- Requires an `@adypu.edu.in` email address.
-- Enforces a minimum password length of eight characters.
-- Normalizes the email address.
-- Uses Supabase Auth to create the account.
-- Sends the user's full name as metadata.
+Requires `getCurrentUser()`. Validates category, description (max 500 chars), coordinates, impact, optional photo string, optional AI analysis and optional 512-value finite embedding. Calls `submitReport()` and returns HTTP 201 with `{ report, potentialDuplicates }`.
 
-The database trigger creates a corresponding profile with the default `student` role.
+The repository inserts `user_id`, category, description, lat/lng, impact, `photo_url`, `ai_analysis` and `image_embedding`. `photo_url` receives the photo string directly. The route accepts the browser-supplied embedding and AI analysis.
 
-### Login
+## 4. Single report and status
 
-Login is handled directly through Supabase Auth using `signInWithPassword()` in the frontend.
+`GET /api/reports/[id]` uses Supabase `.select('*')` and returns `{report}` or 404. Public read behavior is consistent with the database's public SELECT policy.
 
-### Session Management
+`PATCH /api/reports/[id]` requires a current user with `role === 'admin'`. It accepts status `open | in_progress | resolved`, calls `admin_update_report_status(report_id, new_status)`, then reads and returns the updated row.
 
-`AuthProvider`:
+## 5. Voting
 
-- Retrieves the authenticated user.
-- Fetches the user's profile and role.
-- Listens for authentication state changes.
-- Handles logout through Supabase Auth.
+`POST /api/reports/[id]/vote` requires login and accepts `exists` or `fixed`. It calls `cast_report_vote(p_report_id, p_vote)` and returns `{success, voteResult}`. Database function enforces authentication, validates vote, locks report, rejects resolved reports, upserts the user's vote and returns counts/current vote.
 
-### Middleware
+## 6. Duplicate detection
 
-The middleware uses a Supabase server client to refresh sessions and retrieve authentication claims.
+`POST /api/reports/duplicates` requires login and accepts latitude, longitude, category and optional photo string (max 650,000 characters).
 
-### Authorization
+Candidate query selects same-category, non-merged reports created within 30 days, first using coordinate bounds and then Haversine distance (default radius 50m). Scores:
 
-`server-auth.ts` provides helpers for retrieving the current user and enforcing role-based access.
+- Location score = `max(0, 100 * (1 - distance_meters / 50))`.
+- When both embeddings exist: `65% image similarity + 35% location score`.
+- When image similarity is unavailable: location score alone.
 
-The administrative dashboard requires the `admin` role.
+If a candidate has no embedding but has `photo_url`, the route tries to generate and save one. Response contains candidate metadata and the incoming embedding.
 
-## 4. Supabase Integration
+## 7. Merge/unmerge
 
-The server-side Supabase client uses `@supabase/ssr` and Next.js cookies.
+`POST /api/reports/[id]/merge` accepts a `primaryId` UUID and invokes `admin_merge_reports` with the path report as duplicate. `POST /api/reports/[id]/unmerge` invokes `admin_unmerge_report` for the path ID. Database functions independently enforce admin role.
 
-The middleware propagates session cookies when authentication tokens are refreshed.
+## 8. AI analysis
 
-The application uses Supabase Auth and database operations through different server-side and client-side paths.
+`POST /api/ai/analyze` expects multipart field `file`, calls `analyzeRoadImage()` in `lib/ai.ts`, and proxies to FastAPI `/predict`. The route has no explicit `getCurrentUser()` check.
 
-## 5. Report Management
+## 9. Signup
 
-### Report Retrieval
+`POST /api/auth/signup` requires email, password and full name; normalizes email; restricts email to `@adypu.edu.in`; requires password length >= 8; then calls `supabase.auth.signUp` and passes `full_name` metadata. The Auth trigger creates the profile with role `student`.
 
-`GET /api/reports` queries the Supabase reports table.
+## 10. Safe routing
 
-It supports status and category filtering. A road ID filter is accepted but is not applied to the database query.
+`POST /api/safe` accepts `{start:{lat,lng}, destination:{lat,lng}}`, validates coordinate bounds and returns `calculateSafeRoutes()`. No explicit user authentication check is present.
 
-The endpoint returns raw database records rather than the complete `ReportView` structure expected by several frontend components.
+## 11. Service/repository responsibilities
 
-### Report Creation
+`report-service.ts` fetches reports, generates or accepts an embedding, finds potential duplicates and creates a report. `report-repository.ts` performs Supabase reads/writes, vector serialization, vote summary RPC, nearby candidate search, embedding updates and admin report listing. `getAllReportsForAdmin()` removes `image_embedding` before returning records.
 
-`POST /api/reports`:
+## 12. Backend limitations
 
-- Requires authentication.
-- Validates report fields.
-- Inserts report information into Supabase.
-
-The current route does not implement:
-
-- Road association.
-- Duplicate report merging.
-- AI image detection.
-- Supabase Storage upload.
-- Complete frontend response transformation.
-
-The audited table grants also indicate that the required INSERT permission may be missing for the authenticated role.
-
-### Report Status Updates
-
-`PATCH /api/reports/[id]`:
-
-- Checks administrative authorization.
-- Calls `admin_update_report_status()`.
-- Uses database-side authorization as an additional protection.
-
-### Voting
-
-The database contains a `cast_report_vote()` RPC, but the current voting API route uses the legacy in-memory voting function instead.
-
-This means the database voting function is not integrated into the current frontend workflow.
-
-### Photo Retrieval
-
-The photo endpoint retrieves data from the in-memory store rather than Supabase Storage.
-
-## 6. Road and Routing Services
-
-### Roads
-
-`GET /api/roads` retrieves road information from the in-memory store.
-
-Road geometry is based on static campus data.
-
-### SafeRoute
-
-`GET /api/saferoute` uses:
-
-- A predefined campus road graph.
-- Dijkstra's shortest-path algorithm.
-- Road-health scores.
-- Walking and ride speed assumptions.
-- A safety penalty for lower-quality roads.
-
-It returns fastest and safer route results.
-
-The algorithm is implemented, but its road-health inputs are not connected to persistent Supabase data.
-
-### Statistics
-
-`GET /api/stats` calculates report counts, category breakdowns, and average road health using the in-memory store.
-
-## 7. Shared Backend Utilities
-
-| File | Responsibility |
-|---|---|
-| `lib/server-auth.ts` | User retrieval and role enforcement |
-| `lib/supabase-server.ts` | Server-side Supabase client |
-| `lib/supabase-middleware.ts` | Session refresh and claims retrieval |
-| `lib/http.ts` | JSON responses and error handling |
-| `lib/store.ts` | Legacy in-memory application data |
-| `lib/client.ts` | Frontend API requests and campus data polling |
-| `lib/graph.ts` | Graph routing algorithms |
-| `lib/drqi.ts` | Road-health scoring |
-| `lib/geo.ts` | Geographic calculations |
-
-## 8. Error Handling and Validation
-
-The shared HTTP helper handles application errors, validation errors, malformed JSON, and unexpected server errors.
-
-Zod is used for request validation in the API layer.
-
-However, error handling is not completely consistent across all frontend authentication and data-fetching operations.
-
-For example, `AuthProvider.refresh()` does not provide an explicit error state or catch rejected requests.
-
-## 9. Backend Audit Findings
-
-### Implemented
-
-- Supabase signup.
-- Supabase login and session management.
-- Role-based server-side access checks.
-- Supabase report retrieval.
-- Supabase report creation route.
-- Admin status update RPC integration.
-- Static road graph and route calculation.
-- DRQI scoring algorithm.
-
-### Partially implemented
-
-- Report creation and persistence.
-- Report retrieval and frontend data mapping.
-- Voting.
-- Photo handling.
-- Road-health integration.
-- Dashboard statistics.
-
-### Legacy or simulated
-
-- In-memory reports and users.
-- In-memory voting.
-- In-memory photo storage.
-- Seed road data.
-- Simulated YOLO detection.
-- In-memory dashboard calculations.
-
-## 10. Conclusion
-
-The backend contains useful business logic and working architectural foundations, but its responsibilities are split between Supabase and the legacy in-memory store.
-
-The main backend requirement is to consolidate business logic, authentication, validation, persistence, and external integrations into a consistent architecture.
+- `roadId` is accepted but ignored.
+- AI analysis and safe-route routes have no explicit app-user auth.
+- Server-side image embedding fetches the supplied photo string.
+- Report create accepts client-supplied AI analysis and embeddings.
+- Storage upload is not integrated; photo string is stored in `photo_url`.
+- Several routes/pages bypass service/repository layers.
+- Error handling is split between shared `handle/json/readJson` helpers and direct `NextResponse` implementations.
+- No test script is defined in `package.json`.

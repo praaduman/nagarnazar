@@ -31,8 +31,8 @@ export const createReportSchema = z.object({
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
   impact: z.enum(["minor", "moderate", "severe"]),
-  photo: z.string().max(650_000).optional(),
-  aiAnalysis: aiAnalysisSchema.optional(),
+  photo: z.string().max(650_000).nullable().optional(),
+aiAnalysis: aiAnalysisSchema.nullable().optional(),
 });
 
 export type CreateReportInput = z.infer<typeof createReportSchema>;
