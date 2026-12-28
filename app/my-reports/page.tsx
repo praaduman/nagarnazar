@@ -45,6 +45,7 @@ export default async function MyReports() {
   const { data: reports, error } = await supabase
     .from("reports")
     .select("id, category, description, status, created_at, ai_analysis")
+    .is("deleted_at", null)
     .eq("user_id", user.id)
     .order("created_at", { ascending: false });
 

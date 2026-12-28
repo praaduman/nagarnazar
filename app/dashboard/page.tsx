@@ -1,26 +1,53 @@
+
+import Link from "next/link";
 import PageHead from "@/components/PageHead";
 import ReportsTable from "@/components/ReportsTable";
 import { requireRole } from "@/lib/server-auth";
-import { fetchAllReportsForAdmin } from "@/lib/server/services/report-service";
+import { fetchAdminDashboardData } from "@/lib/server/services/report-service";
 import { CATEGORIES } from "@/lib/categories";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Dashboard | NagarNazar" };
 
-export default async function Dashboard() {
-  const user = await requireRole("admin");
-  const reports = await fetchAllReportsForAdmin();
+const PAGE_SIZE = 20;
 
-  const open = reports.filter((r) => r.status === "open").length;
-  const inProgress = reports.filter((r) => r.status === "in_progress").length;
-  const resolved = reports.filter((r) => r.status === "resolved").length;
+type DashboardProps = {
+  searchParams: Promise<{
+    page?: string;
+  }>;
+};
 
-  const byCategory = Object.entries(
-    reports.reduce<Record<string, number>>((acc, r) => {
-      acc[r.category] = (acc[r.category] ?? 0) + 1;
-      return acc;
-    }, {})
-  ).sort((a, b) => b[1] - a[1]);
+export default async function Dashboard({
+  searchParams,
+}: DashboardProps) {
+  await requireRole("admin");
+
+  const params = await searchParams;
+
+  const requestedPage = Math.max(
+    1,
+    Number.parseInt(params.page ?? "1", 10) || 1
+  );
+
+  const categoryIds = Object.keys(CATEGORIES);
+
+  const dashboard = await fetchAdminDashboardData(
+    requestedPage,
+    PAGE_SIZE,
+    categoryIds
+  );
+
+  const {
+    reports,
+    page,
+    total,
+    totalPages,
+    stats,
+  } = dashboard;
+
+  const byCategory = stats.byCategory
+    .filter((item) => item.count > 0)
+    .sort((a, b) => b.count - a.count);
 
   return (
     <div className="wrap page">
@@ -31,22 +58,22 @@ export default async function Dashboard() {
 
       <div className="tiles">
         <div className="tile">
-          <div className="num">{open}</div>
+          <div className="num">{stats.open}</div>
           <div className="lbl">Open</div>
         </div>
 
         <div className="tile">
-          <div className="num">{inProgress}</div>
+          <div className="num">{stats.inProgress}</div>
           <div className="lbl">In progress</div>
         </div>
 
         <div className="tile">
-          <div className="num">{resolved}</div>
+          <div className="num">{stats.resolved}</div>
           <div className="lbl">Resolved</div>
         </div>
 
         <div className="tile">
-          <div className="num">{reports.length}</div>
+          <div className="num">{total}</div>
           <div className="lbl">Total reports</div>
         </div>
       </div>
@@ -66,19 +93,19 @@ export default async function Dashboard() {
             <tbody>
               <tr>
                 <td>Open</td>
-                <td>{open}</td>
+                <td>{stats.open}</td>
               </tr>
               <tr>
                 <td>In progress</td>
-                <td>{inProgress}</td>
+                <td>{stats.inProgress}</td>
               </tr>
               <tr>
                 <td>Resolved</td>
-                <td>{resolved}</td>
+                <td>{stats.resolved}</td>
               </tr>
               <tr>
                 <td>Total</td>
-                <td>{reports.length}</td>
+                <td>{total}</td>
               </tr>
             </tbody>
           </table>
@@ -90,7 +117,7 @@ export default async function Dashboard() {
           {byCategory.length === 0 ? (
             <p className="muted">No reports yet.</p>
           ) : (
-            byCategory.map(([category, count]) => (
+            byCategory.map(({ category, count }) => (
               <div className="cat-row" key={category}>
                 <span>
                   {CATEGORIES[category as keyof typeof CATEGORIES]?.label ??
@@ -106,6 +133,42 @@ export default async function Dashboard() {
       <h2 className="subhead">Worklist</h2>
 
       <ReportsTable initial={reports} />
+
+      <div className="pagination">
+        <span className="muted">
+          Showing {total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1}
+          {" – "}
+          {Math.min(page * PAGE_SIZE, total)} of {total} reports
+        </span>
+
+        <div className="pagination-controls">
+          {page > 1 ? (
+            <Link
+              href={`/dashboard?page=${page - 1}`}
+              className="btn"
+            >
+              Previous
+            </Link>
+          ) : (
+            <span className="btn disabled">Previous</span>
+          )}
+
+          <span className="page-indicator">
+            Page {page} of {totalPages}
+          </span>
+
+          {page < totalPages ? (
+            <Link
+              href={`/dashboard?page=${page + 1}`}
+              className="btn"
+            >
+              Next
+            </Link>
+          ) : (
+            <span className="btn disabled">Next</span>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

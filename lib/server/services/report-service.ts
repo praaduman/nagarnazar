@@ -3,6 +3,7 @@ import {
   getReports,
   createReportRecord,
   findPotentialDuplicates,
+  getAdminDashboardData,
 } from "@/lib/server/repositories/report-repository";
 
 import { generateImageEmbedding } from "@/lib/server/image-embedding";
@@ -43,8 +44,10 @@ export async function submitReport(
   };
 }
 
-import { getAllReportsForAdmin } from "@/lib/server/repositories/report-repository";
-
-export async function fetchAllReportsForAdmin() {
-  return getAllReportsForAdmin();
+export async function fetchAdminDashboardData(
+  page: number,
+  pageSize: number,
+  categoryIds: string[]
+) {
+  return getAdminDashboardData(page, pageSize, categoryIds);
 }

@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 
 import { api } from "@/lib/client";
@@ -70,6 +70,56 @@ export default function ReportsTable({
   >({});
 
   const [mapReportId, setMapReportId] = useState<string | null>(null);
+  const [photoById, setPhotoById] = useState<Record<string, string | null>>({});
+  const [photoLoadingId, setPhotoLoadingId] = useState<string | null>(null);
+
+  // Fetch the potentially large image only when an admin opens a report on the map.
+  useEffect(() => {
+    if (
+      !mapReportId ||
+      Object.prototype.hasOwnProperty.call(photoById, mapReportId)
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const reportId = mapReportId;
+
+    setPhotoLoadingId(reportId);
+
+    api<{ photo_url: string | null }>(
+      `/api/reports/${reportId}/photo`
+    )
+      .then((result) => {
+        if (!cancelled) {
+          setPhotoById((current) => ({
+            ...current,
+            [reportId]: result.photo_url ?? null,
+          }));
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setError(
+            e instanceof Error
+              ? e.message
+              : "Could not load the report photo."
+          );
+          // Cache null to avoid repeatedly requesting a photo that failed.
+          setPhotoById((current) => ({
+            ...current,
+            [reportId]: null,
+          }));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPhotoLoadingId(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mapReportId, photoById]);
 
   function changeFilter(f: Filter) {
     setFilter(f);
@@ -131,6 +181,64 @@ export default function ReportsTable({
         e instanceof Error
           ? e.message
           : "Could not update the status."
+      );
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  async function deleteReport(id: string) {
+    const confirmed = window.confirm(
+      "Hide this report from NagarNazar?\\n\\n" +
+        "The report will be retained in the database and can be restored later."
+    );
+
+    if (!confirmed) return;
+
+    setError(null);
+    setSavingId(id);
+
+    try {
+      await api(`/api/reports/${id}`, {
+        method: "DELETE",
+      });
+
+      // Remove the report from the current dashboard view.
+      setRows((current) =>
+        current.filter((report) => report.id !== id)
+      );
+
+      setPinned((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+
+      // Remove selections involving the deleted report.
+      setSelectedPrimary((current) => {
+        const next: Record<string, string> = {};
+
+        for (const [duplicateId, primaryId] of Object.entries(current)) {
+          if (duplicateId !== id && primaryId !== id) {
+            next[duplicateId] = primaryId;
+          }
+        }
+
+        return next;
+      });
+
+      // Close the map if it was displaying the deleted report.
+      setMapReportId((current) => (current === id ? null : current));
+      setPhotoById((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Could not delete the report."
       );
     } finally {
       setSavingId(null);
@@ -329,13 +437,16 @@ export default function ReportsTable({
               )}
             </div>
 
-            {selectedReport.photo_url && (
-              <div>
-                <small className="muted">Submitted photo</small>
+            <div>
+              <small className="muted">Submitted photo</small>
 
+              {photoLoadingId === selectedReport.id ? (
+                <p className="muted">Loading photo...</p>
+              ) : photoById[selectedReport.id] ? (
                 <img
-                  src={selectedReport.photo_url}
+                  src={photoById[selectedReport.id] ?? undefined}
                   alt="Selected report"
+                  loading="lazy"
                   style={{
                     display: "block",
                     width: "100%",
@@ -346,8 +457,14 @@ export default function ReportsTable({
                     background: "var(--surface, #f5f5f5)",
                   }}
                 />
-              </div>
-            )}
+              ) : (
+                <p className="muted">
+                  {Object.prototype.hasOwnProperty.call(photoById, selectedReport.id)
+                    ? "No photo attached."
+                    : "Photo will load when selected."}
+                </p>
+              )}
+            </div>
           </div>
         </section>
       )}
@@ -390,6 +507,7 @@ export default function ReportsTable({
               <th>Status</th>
               <th>Location</th>
               <th>Duplicate management</th>
+              <th>Actions</th>
             </tr>
           </thead>
 
@@ -633,13 +751,29 @@ export default function ReportsTable({
                       </div>
                     )}
                   </td>
+
+                  {/* Admin actions */}
+                  <td>
+                    <button
+                      type="button"
+                      className="btn btn-ghost small"
+                      style={{
+                        color: "#dc2626",
+                        borderColor: "#dc2626",
+                      }}
+                      disabled={savingId === r.id}
+                      onClick={() => void deleteReport(r.id)}
+                    >
+                      {savingId === r.id ? "Deleting..." : "Delete"}
+                    </button>
+                  </td>
                 </tr>
               );
             })}
 
             {!shown.length && (
               <tr>
-                <td colSpan={7} className="empty">
+                <td colSpan={8} className="empty">
                   Nothing here. Reports matching this view will appear here.
                 </td>
               </tr>

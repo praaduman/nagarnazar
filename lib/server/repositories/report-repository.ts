@@ -20,6 +20,7 @@ export async function getReports(filters?: {
     .from("reports")
     .select("*")
     .is("duplicate_of", null)
+    .is("deleted_at", null)
     .order("created_at", { ascending: false });
 
   if (filters?.status) {
@@ -55,10 +56,13 @@ export async function getReports(filters?: {
 
   const voteSummaries = voteSummariesRaw as VoteSummary[] | null;
 
+  // Build a lookup once instead of scanning the vote summaries for every report.
+  const votesByReportId = new Map(
+    (voteSummaries ?? []).map((vote) => [vote.report_id, vote])
+  );
+
   return reports.map((report) => {
-    const summary = voteSummaries?.find(
-      (vote: VoteSummary) => vote.report_id === report.id
-    );
+    const summary = votesByReportId.get(report.id);
 
     return {
       ...report,
@@ -68,7 +72,6 @@ export async function getReports(filters?: {
     };
   });
 }
-
 
 export async function createReportRecord(
   userId: string,
@@ -100,7 +103,6 @@ export async function createReportRecord(
   return report;
 }
 
-
 export async function saveReportEmbedding(
   reportId: string,
   embedding: number[]
@@ -116,8 +118,6 @@ export async function saveReportEmbedding(
 
   if (error) throw new Error(error.message);
 }
-
-
 
 export async function findPotentialDuplicates(input: {
   lat: number;
@@ -143,6 +143,7 @@ export async function findPotentialDuplicates(input: {
       "id, category, description, lat, lng, photo_url, created_at, image_embedding"
     )
     .is("duplicate_of", null)
+    .is("deleted_at", null)
     .eq("category", input.category)
     .gte("created_at", cutoff)
     .gte("lat", input.lat - latRange)
@@ -166,10 +167,10 @@ export async function findPotentialDuplicates(input: {
           Math.cos(lat2) *
           Math.sin(deltaLng / 2) ** 2;
 
-      const distance = 6371000 * 2 * Math.atan2(
-        Math.sqrt(a),
-        Math.sqrt(1 - a)
-      );
+      const distance =
+        6371000 *
+        2 *
+        Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 
       return {
         ...report,
@@ -180,18 +181,102 @@ export async function findPotentialDuplicates(input: {
     .sort((a, b) => a.distance_meters - b.distance_meters);
 }
 
-export async function getAllReportsForAdmin() {
+/**
+ * Admin worklist query.
+ *
+ * Do not select photo_url or image_embedding here:
+ * photo_url may contain a large base64 data URL and image_embedding is a
+ * 512-dimensional vector. The admin dashboard only needs report metadata.
+ * The photo is loaded on demand through /api/reports/[id]/photo.
+ */
+
+export async function getAdminDashboardData(
+  requestedPage: number,
+  pageSize: number,
+  categoryIds: string[]
+) {
   const supabase = await createSupabaseServerClient();
 
+  // Count all non-deleted reports without downloading their records.
+  async function countReports(filters?: {
+    status?: string;
+    category?: string;
+  }) {
+    let query = supabase
+      .from("reports")
+      .select("id", { count: "exact", head: true })
+      .is("deleted_at", null);
+
+    if (filters?.status) {
+      query = query.eq("status", filters.status);
+    }
+
+    if (filters?.category) {
+      query = query.eq("category", filters.category);
+    }
+
+    const { count, error } = await query;
+
+    if (error) throw new Error(error.message);
+
+    return count ?? 0;
+  }
+
+  // Calculate dashboard statistics independently of the current page.
+  const [
+    total,
+    open,
+    inProgress,
+    resolved,
+    ...categoryCounts
+  ] = await Promise.all([
+    countReports(),
+    countReports({ status: "open" }),
+    countReports({ status: "in_progress" }),
+    countReports({ status: "resolved" }),
+    ...categoryIds.map((category) =>
+      countReports({ category })
+    ),
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(Math.max(1, requestedPage), totalPages);
+
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  // Fetch only the requested page. Photos and embeddings are excluded.
   const { data, error } = await supabase
     .from("reports")
-    .select("*")
-    .order("created_at", { ascending: false });
+    .select(
+      "id, user_id, category, description, lat, lng, impact, ai_analysis, status, created_at, updated_at, duplicate_of, duplicate_merged_at"
+    )
+    .is("deleted_at", null)
+    .order("created_at", { ascending: false })
+    .range(from, to);
 
   if (error) throw new Error(error.message);
 
-  return (data ?? []).map((report) => {
-    const { image_embedding: _embedding, ...safeReport } = report;
-    return safeReport;
-  });
+  const byCategory = categoryIds.map((category, index) => ({
+    category,
+    count: categoryCounts[index],
+  }));
+
+  return {
+    reports: (data ?? []).map((report) => ({
+      ...report,
+      photo_url: null,
+    })),
+    page,
+    pageSize,
+    total,
+    totalPages,
+    stats: {
+      open,
+      inProgress,
+      resolved,
+      total,
+      byCategory,
+    },
+  };
 }

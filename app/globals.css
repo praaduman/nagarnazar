@@ -798,3 +798,26 @@ body::before {
     font-size: 8px;
   }
 }
+.pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin: 24px 0;
+  flex-wrap: wrap;
+}
+
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.page-indicator {
+  font-size: 14px;
+}
+
+.pagination .btn.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
