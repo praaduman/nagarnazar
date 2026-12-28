@@ -11,6 +11,40 @@ The project also explores two supporting capabilities:
 
 > **Project status:** NagarNazar is an academic project prototype. Its core reporting, map, administration, AI integration, and routing workflows have been developed, but security hardening, automated testing, operational monitoring, and validation of AI and route-risk accuracy remain important next steps. The route score is an estimate based on reports in the system, not a guarantee of safety.
 
+
+## Application screenshots
+
+### Road health map
+The interactive campus map displays submitted reports and their locations.
+
+![NagarNazar road health map](docs/screenshots/road-health-map.webp)
+
+### SafeRoute planning
+Users can select a starting point and destination, compare the suggested route, and review nearby reported hazards.
+
+![NagarNazar SafeRoute recommendations](docs/screenshots/saferoute-recommendations.webp)
+
+![NagarNazar SafeRoute displayed on the campus map](docs/screenshots/saferoute-map.webp)
+
+### Issue reporting
+Students can choose an issue category, set its impact, attach a photograph, and select the location on the map.
+
+![NagarNazar issue reporting form](docs/screenshots/issue-reporting.webp)
+
+### Report details and AI assessment
+Report details include submitted evidence and the available AI-assisted pothole assessment.
+
+![NagarNazar report details and AI assessment](docs/screenshots/report-ai-assessment.webp)
+
+### Administration
+The admin dashboard summarizes report statuses and categories and provides a worklist for report management.
+
+![NagarNazar admin dashboard](docs/screenshots/admin-dashboard.webp)
+
+![NagarNazar admin report review](docs/screenshots/admin-report-review.webp)
+
+---
+
 ---
 
 ## Features
@@ -274,7 +308,8 @@ nagarnazar/
 │   ├── requirements.txt
 │   └── best.pt             # Local model weights; not committed
 ├── data/                   # Campus road GeoJSON and related data
-├── docs/                   # Technical documentation and audit notes
+├── docs/                   # Technical documentation, audit notes and screenshots
+│   └── screenshots/        # README application screenshots
 ├── public/                 # Static assets
 ├── .env.example            # Example environment configuration, if maintained
 └── package.json
